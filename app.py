@@ -12,8 +12,8 @@ st.markdown("Загрузите PDF проекта (таблицы, сканы, 
 
 with st.sidebar:
     st.header("⚙️ Параметры расчёта")
-    default_key = st.secrets.get("PROXY_API_KEY", "") if "PROXY_API_KEY" in st.secrets else ""
-    api_key = st.text_input("API-ключ ProxyAPI", value=default_key, type="password")
+    default_key = st.secrets.get("VSEGPT_API_KEY", "") if "VSEGPT_API_KEY" in st.secrets else ""
+    api_key = st.text_input("API-ключ VseGPT", value=default_key, type="password")
     
     st.subheader("1. Выбор производителей")
     brand_modular = st.selectbox("Модульная автоматика и щиты:", ["Как в проекте", "IEK", "EKF", "Chint", "TDM Electric", "КЭАЗ", "DEKraft"])
@@ -27,7 +27,11 @@ with st.sidebar:
         "Чтение однолинейных схем + добор обвязки по ГОСТ/ПУЭ"
     ])
     add_cable_reserve = st.checkbox("Добавлять +10% запаса на кабель (если не указано в РД)", value=False)
-    model_choice = st.selectbox("Модель ИИ:", ["gpt-4o", "gemini-2.5-pro", "gemini-2.0-flash"], index=0)
+    model_choice = st.selectbox(
+        "Модель ИИ:",
+        ["openai/gpt-4o", "google/gemini-2.5-pro", "google/gemini-2.0-flash-001"],
+        index=0
+    )
 
 def pdf_pages_to_base64(pdf_bytes, page_indices, dpi=170):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -70,13 +74,13 @@ if uploaded_file is not None:
 
     if st.button("🚀 Сформировать спецификацию по ГОСТ", type="primary"):
         if not api_key:
-            st.error("Введите API-ключ ProxyAPI в левой панели!")
+            st.error("Введите API-ключ VseGPT в левой панели!")
             st.stop()
         if not selected_indices:
             st.error("Не выбрано ни одной корректной страницы.")
             st.stop()
 
-        client = OpenAI(api_key=api_key, base_url="https://proxyapi.ru")
+        client = OpenAI(api_key=api_key, base_url="https://vsegpt.ru")
 
         system_prompt = (
             "Ты — ведущий инженер-проектировщик ЭОМ и сметчик. Изучи листы рабочей документации (РД) и составь спецификацию оборудования, изделий и материалов по ГОСТ 21.110.\n"
