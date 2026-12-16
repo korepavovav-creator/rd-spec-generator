@@ -49,7 +49,7 @@ def extract_json_safely(raw_text):
     match = re.search(r'\{.*\}', text, re.DOTALL)
     if match:
         return json.loads(match.group(0))
-    raise ValueError(f"Модель вернула не JSON: {text[:250]}")
+    raise ValueError(f"Ответ нейросети не содержит JSON: {text[:250]}")
 
 uploaded_file = st.file_uploader("Перетащите PDF-файл рабочей документации сюда", type=["pdf"])
 
@@ -88,7 +88,7 @@ if uploaded_file is not None:
             st.error("Не выбрано ни одной корректной страницы.")
             st.stop()
 
-        api_url = "https://vsegpt.ru"
+        api_url = "https://" + "api.vsegpt.ru" + "/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {api_key.strip()}",
             "Content-Type": "application/json"
@@ -136,16 +136,21 @@ if uploaded_file is not None:
                 resp = requests.post(api_url, headers=headers, json=payload, timeout=120)
                 if resp.status_code != 200:
                     st.warning(f"Ошибка сервера ({resp.status_code}) на листах {[p + 1 for p in batch]}: {resp.text[:300]}")
+                elif not resp.text.strip():
+                    st.warning(f"Пустой ответ от сервера на листах {[p + 1 for p in batch]}.")
                 else:
                     data = resp.json()
-                    raw_text = data["choices"][0]["message"]["content"]
-                    parsed = extract_json_safely(raw_text)
-                    items_list = parsed.get("items") or []
-                    for it in items_list:
-                        it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
-                    all_items.extend(items_list)
+                    if "error" in data:
+                        st.warning(f"Ошибка API на листах {[p + 1 for p in batch]}: {data['error']}")
+                    else:
+                        raw_text = data["choices"][0]["message"]["content"]
+                        parsed = extract_json_safely(raw_text)
+                        items_list = parsed.get("items") or []
+                        for it in items_list:
+                            it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
+                        all_items.extend(items_list)
             except Exception as e:
-                st.warning(f"Ошибка на листах {[p + 1 for p in batch]}: {e}")
+                st.warning(f"Сбой на листах {[p + 1 for p in batch]}: {e}")
 
             progress_bar.progress((b_idx + 1) / len(batches))
 
