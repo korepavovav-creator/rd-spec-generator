@@ -22,7 +22,7 @@ with st.sidebar:
     st.subheader("2. Режим работы")
     mode = st.radio("Режим анализа:", ["Авто (таблицы + схемы)", "Только таблицы спецификаций", "Однолинейные схемы + обвязка ПУЭ/СП"])
     add_reserve = st.checkbox("Добавить +10% запаса на кабель", value=False)
-    model_choice = st.selectbox("Модель ИИ:", ["google/gemini-2.0-flash-001", "openai/gpt-4o", "google/gemini-2.5-pro"], index=0)
+    model_choice = st.selectbox("Модель ИИ:", ["openai/gpt-4o", "openai/gpt-4o-mini", "google/gemini-2.5-pro"], index=0)
 
 def pdf_to_b64(pdf_bytes, indices):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -46,6 +46,16 @@ def parse_pages(s, max_p):
         elif part.isdigit() and 1 <= int(part) <= max_p:
             pages.add(int(part) - 1)
     return sorted(list(pages))
+
+def call_llm(url, headers, model, messages):
+    r = requests.post(url, headers=headers, json={"model": model, "messages": messages, "temperature": 0.1}, timeout=120)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+    txt = r.json()["choices"][0]["message"]["content"]
+    m = re.search(r'\{.*\}', txt, re.DOTALL)
+    if not m:
+        raise ValueError("Ответ ИИ не содержит JSON")
+    return json.loads(m.group(0))
 
 uploaded = st.file_uploader("Загрузите PDF рабочей документации", type=["pdf"])
 
@@ -71,64 +81,97 @@ if uploaded is not None:
         url = "https://" + "api.vsegpt.ru" + "/v1/chat/completions"
         headers = {"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"}
 
-        rules = []
-        if brand_modular != "Как в проекте":
-            rules.append(f"Автоматику, УЗО, АВДТ, ОПС, рубильники, контакторы, шины и щиты ОБЯЗАТЕЛЬНО замени на бренд {brand_modular} с реальными артикулами {brand_modular} (не оставляй IEK!).")
-        if brand_cable_sys != "Как в проекте":
-            rules.append(f"Лотки, гофру, трубы, кабель-каналы и крепеж ОБЯЗАТЕЛЬНО замени на бренд {brand_cable_sys} с реальными артикулами {brand_cable_sys}.")
-        if brand_wiring != "Как в проекте":
-            rules.append(f"Розетки, выключатели и коробки ОБЯЗАТЕЛЬНО замени на бренд {brand_wiring} с реальными артикулами {brand_wiring}.")
-        if brand_lights != "Как в проекте":
-            rules.append(f"Светильники и табло ОБЯЗАТЕЛЬНО замени на бренд {brand_lights} с реальными артикулами {brand_lights}.")
-        rules_text = " ".join(rules) if rules else "Оставляй производителей как в проекте (если артикул не указан, подбери по IEK)."
-
-        sys_prompt = (
-            "Ты ведущий инженер-проектировщик ЭОМ. Составь спецификацию по ГОСТ 21.110. "
-            f"ЗАМЕНА БРЕНДА: {rules_text} В поле note для замен пиши: Аналог вместо [исходный артикул]. Кабели оставляй по ГОСТ. "
+        # ЭТАП 1: Извлечение исходных данных из чертежей/таблиц
+        extract_prompt = (
+            "Ты инженер-проектировщик ЭОМ. Извлеки позиции оборудования и материалов из листов РД по ГОСТ 21.110. "
             f"РЕЖИМ: {mode}. В таблицах объединяй марку кабеля с сечением и учитывай +10% в количестве. "
             "На однолинейных схемах собирай автоматы, УЗО, кабели и обвязку щитов (корпус с запасом 20%, шины, клеммы, сальники, DIN-рейки). "
             + ("Добавь +10% запаса на кабели. " if add_reserve else "")
-            + 'Верни СТРОГО JSON без пояснений: {"items": [{"section": "Раздел", "name": "Наименование", "type_mark": "Тип/марка", "code": "Артикул", "manufacturer": "Производитель", "unit": "Ед.изм.", "qty": 1.0, "note": "Примечание"}]}'
+            + 'Верни СТРОГО JSON: {"items": [{"category": "modular/cable_sys/wiring/lights/cable", "section": "Раздел", "name": "Наименование", "orig_type": "Тип/марка в проекте", "orig_code": "Артикул в проекте", "orig_brand": "Производитель в проекте", "unit": "Ед.изм.", "qty": 1.0, "note": "Примечание"}]}'
         )
 
-        all_items = []
+        raw_items = []
         bar = st.progress(0)
         stat = st.empty()
         batches = [selected[i:i + 2] for i in range(0, len(selected), 2)]
 
         for idx, batch in enumerate(batches):
-            stat.text(f"Обработка листов {[p + 1 for p in batch]}...")
+            stat.text(f"Этап 1/2: Чтение листов {[p + 1 for p in batch]}...")
             imgs = pdf_to_b64(pdf_bytes, batch)
-            content = [{"type": "text", "text": f"Листы {[p for p, _ in imgs]}. Примени замену: Модулька={brand_modular}, Лотки/трубы={brand_cable_sys}, ЭУИ={brand_wiring}, Свет={brand_lights}."}]
+            content = [{"type": "text", "text": f"Извлеки позиции с листов {[p for p, _ in imgs]}."}]
             for _, b64 in imgs:
                 content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"}})
-
             try:
-                r = requests.post(url, headers=headers, json={"model": model_choice, "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": content}], "temperature": 0.1}, timeout=120)
-                if r.status_code != 200:
-                    st.warning(f"Ошибка HTTP {r.status_code}: {r.text[:200]}")
-                else:
-                    txt = r.json()["choices"][0]["message"]["content"]
-                    m = re.search(r'\{.*\}', txt, re.DOTALL)
-                    if m:
-                        items = json.loads(m.group(0)).get("items") or []
-                        for it in items:
-                            it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
-                        all_items.extend(items)
+                parsed = call_llm(url, headers, model_choice, [{"role": "system", "content": extract_prompt}, {"role": "user", "content": content}])
+                items = parsed.get("items") or []
+                for it in items:
+                    it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
+                raw_items.extend(items)
             except Exception as e:
-                st.warning(f"Сбой на листах {[p + 1 for p in batch]}: {e}")
+                st.warning(f"Сбой чтения на листах {[p + 1 for p in batch]}: {e}")
             bar.progress((idx + 1) / len(batches))
 
-        stat.text("Готово!")
-        if not all_items:
+        if not raw_items:
             st.warning("Позиции не найдены.")
+            st.stop()
+
+        # ЭТАП 2: Жёсткий инженерный переподбор аналогов и артикулов
+        need_replace = any(b != "Как в проекте" for b in [brand_modular, brand_cable_sys, brand_wiring, brand_lights])
+        final_items = []
+
+        if not need_replace:
+            for it in raw_items:
+                final_items.append({
+                    "section": it.get("section", ""),
+                    "name": it.get("name", ""),
+                    "type_mark": it.get("orig_type", ""),
+                    "code": it.get("orig_code", ""),
+                    "manufacturer": it.get("orig_brand", ""),
+                    "orig_ref": f"{it.get('orig_brand', '')} {it.get('orig_code', '')}".strip(),
+                    "unit": it.get("unit", ""),
+                    "qty": it.get("qty", 0),
+                    "note": it.get("note", ""),
+                    "source_pages": it.get("source_pages", "")
+                })
         else:
-            df = pd.DataFrame(all_items)
-            df.insert(0, "Позиция", range(1, len(df) + 1))
-            df = df.rename(columns={"section": "Раздел", "name": "Наименование", "type_mark": "Тип, марка", "code": "Артикул", "manufacturer": "Производитель", "unit": "Ед. изм.", "qty": "Кол-во", "note": "Примечание", "source_pages": "Лист"})
-            st.success(f"Позиций: {len(df)}")
-            st.dataframe(df, use_container_width=True)
-            out = io.BytesIO()
-            with pd.ExcelWriter(out, engine="openpyxl") as w:
-                df.to_excel(w, index=False, sheet_name="Спецификация")
-            st.download_button("📥 Скачать Excel (.xlsx)", data=out.getvalue(), file_name=f"Спека_{uploaded.name}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
+            stat.text("Этап 2/2: Инженерный переподбор артикулов под выбранных производителей...")
+            replace_prompt = (
+                "Ты ведущий инженер-комплектатор ЭОМ. Тебе дан список позиций из проекта. "
+                f"Целевые бренды: модульная автоматика и щиты (modular) -> {brand_modular}; "
+                f"кабеленесущие системы (cable_sys) -> {brand_cable_sys}; "
+                f"электроустановочные изделия (wiring) -> {brand_wiring}; "
+                f"светотехника (lights) -> {brand_lights}; кабели (cable) -> оставлять по ГОСТ. "
+                "ПРАВИЛА ЗАМЕНЫ:\n"
+                "1. Если для категории позиции выбран конкретный бренд (не 'Как в проекте'), СТРОГО ЗАПРЕЩЕНО оставлять старый артикул и серию (например, артикулы IEK вида MVA, MDV, YKM, BNN, BRP и др. при выборе EKF)!\n"
+                "2. Подбери реальную серию и заводской артикул выбранного бренда (например, для EKF: серии PROxima / AVERES, артикулы mcb4763-..., elcb-..., avdt-..., щиты ЩРН/ЩРВ PROxima, кабель-каналы/трубы EKF).\n"
+                "3. Если точный артикул аналога не удаётся определить однозначно, укажи серию нового бренда и напиши в code: 'Уточнить по каталогу " + brand_modular + "', но НИКОГДА не копируй артикул старого производителя!\n"
+                'Верни СТРОГО JSON: {"items": [{"idx": 0, "type_mark": "Новая серия/марка", "code": "Новый артикул", "manufacturer": "Новый бренд", "note": "Аналог вместо [старый артикул]"}]}'
+            )
+
+            # Переподбираем пачками по 25 позиций, чтобы ИИ не уставал
+            chunk_size = 25
+            for c_start in range(0, len(raw_items), chunk_size):
+                chunk = raw_items[c_start:c_start + chunk_size]
+                slim_chunk = [{"idx": i, "cat": it.get("category"), "name": it.get("name"), "type": it.get("orig_type"), "code": it.get("orig_code"), "brand": it.get("orig_brand")} for i, it in enumerate(chunk)]
+                try:
+                    rep_res = call_llm(url, headers, model_choice, [
+                        {"role": "system", "content": replace_prompt},
+                        {"role": "user", "content": json.dumps(slim_chunk, ensure_ascii=False)}
+                    ])
+                    rep_map = {r["idx"]: r for r in (rep_res.get("items") or []) if "idx" in r}
+                except Exception as e:
+                    st.warning(f"Ошибка переподбора пачки {c_start}: {e}")
+                    rep_map = {}
+
+                for i, it in enumerate(chunk):
+                    r = rep_map.get(i, {})
+                    new_code = r.get("code") or it.get("orig_code", "")
+                    new_brand = r.get("manufacturer") or it.get("orig_brand", "")
+                    # Страховка: если ИИ всё же оставил старый артикул при смене бренда — помечаем явно
+                    if new_code and new_code == it.get("orig_code") and new_brand != it.get("orig_brand"):
+                        new_code = f"Подбор {new_brand} (требует проверки)"
+                    final_items.append({
+                        "section": it.get("section", ""),
+                        "name": it.get("name", ""),
+                        "type_mark": r.get("type_mark") or it.get("orig_type", ""),
+                        "code": new_code,
