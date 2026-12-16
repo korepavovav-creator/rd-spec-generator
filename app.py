@@ -127,7 +127,9 @@ if uploaded_file is not None:
             try:
                 resp = requests.post(api_url, headers=headers, json=payload, timeout=120)
                 if resp.status_code != 200:
-                    st.warning(f"Ошибка сервера ({resp.status_code}) на листах {[p + 1 for p in batch]}: {resp.text[:250]}")
+                    st.warning(f"Ошибка сервера ({resp.status_code}) на листах {[p + 1 for p in batch]}: {resp.text[:300]}")
+                elif not resp.text.strip():
+                    st.warning(f"Сервер вернул пустой ответ на листах {[p + 1 for p in batch]}.")
                 else:
                     data = resp.json()
                     raw_text = data["choices"][0]["message"]["content"].strip()
@@ -171,7 +173,7 @@ if uploaded_file is not None:
                 ws = writer.sheets["Спецификация ГОСТ"]
                 for col in ws.columns:
                     max_len = max((len(str(cell.value or "")) for cell in col), default=10)
-                    ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 55)
+                    ws.column_dimensions[col.column_letter].width = min(max_len + 4, 55)
 
             st.download_button(
                 label="📥 Скачать готовую спецификацию в Excel (.xlsx)",
