@@ -4,11 +4,14 @@ import json
 import base64
 import requests
 import fitz
+import docx
 import pandas as pd
 import streamlit as st
+from streamlit_paste_button import paste_image_button
 
-st.set_page_config(page_title="Генератор спецификаций РД", page_icon="⚡", layout="wide")
+st.set_page_config(page_title="Генератор спецификаций РД (ГОСТ)", page_icon="⚡", layout="wide")
 st.title("⚡ ИИ-Генератор спецификаций из РД по ГОСТ 21.110")
+st.markdown("Загрузите **PDF, фото/скриншоты, Excel или Word**, либо вставьте скриншот из буфера обмена.")
 
 with st.sidebar:
     st.header("⚙️ Настройки")
@@ -23,10 +26,6 @@ with st.sidebar:
     mode = st.radio("Режим анализа:", ["Авто (таблицы + схемы)", "Только таблицы спецификаций", "Однолинейные схемы + обвязка ПУЭ/СП"])
     add_res = st.checkbox("Добавить +10% запаса на кабель", value=False)
     model_choice = st.selectbox("Модель ИИ:", ["openai/gpt-4o", "openai/gpt-4o-mini", "google/gemini-2.5-pro"], index=0)
-
-def pdf_to_b64(pdf_bytes, indices):
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    return [(i + 1, base64.b64encode(doc[i].get_pixmap(dpi=170).tobytes("png")).decode("utf-8")) for i in indices if 0 <= i < len(doc)]
 
 def parse_pages(s, max_p):
     pages = set()
@@ -49,51 +48,138 @@ def call_llm(url, headers, model, messages):
         raise ValueError("Ответ ИИ не содержит JSON")
     return json.loads(m.group(0))
 
-uploaded = st.file_uploader("Загрузите PDF рабочей документации", type=["pdf"])
+def read_excel_text(file_bytes, filename):
+    xls = pd.ExcelFile(io.BytesIO(file_bytes))
+    parts = [f"=== Файл Excel: {filename} ==="]
+    for sheet in xls.sheet_names:
+        df = xls.parse(sheet).dropna(how="all")
+        if not df.empty:
+            parts.append(f"--- Лист: {sheet} ---\n" + df.to_csv(index=False))
+    return "\n".join(parts)
 
-if uploaded is not None:
-    pdf_bytes = uploaded.read()
-    total_pages = len(fitz.open(stream=pdf_bytes, filetype="pdf"))
-    st.info(f"Файл: {uploaded.name} | Страниц: {total_pages}")
-    c1, c2 = st.columns(2)
-    with c1:
-        r_mode = st.radio("Листы:", ["Все страницы", "Указать вручную"])
-    with c2:
-        p_str = st.text_input("Диапазон (напр. 6-10, 21-26)", value=f"21-{total_pages}" if total_pages >= 21 else f"1-{total_pages}") if r_mode == "Указать вручную" else f"1-{total_pages}"
-    selected = parse_pages(p_str, total_pages)
+def read_docx_text(file_bytes, filename):
+    doc = docx.Document(io.BytesIO(file_bytes))
+    parts = [f"=== Файл Word: {filename} ==="]
+    for p in doc.paragraphs:
+        if p.text.strip():
+            parts.append(p.text.strip())
+    for t in doc.tables:
+        for row in t.rows:
+            parts.append(" | ".join(c.text.strip().replace("\n", " ") for c in row.cells))
+    return "\n".join(parts)
 
-    if st.button("🚀 Сформировать спецификацию", type="primary"):
-        if not api_key or not selected:
-            st.error("Проверьте API-ключ и номера страниц!")
+# Блок загрузки: перетаскивание любых файлов + вставка скриншота из буфера
+c_up, c_paste = st.columns([2, 1])
+with c_up:
+    uploaded_files = st.file_uploader(
+        "Перетащите сюда любые файлы (PDF, картинки, Excel, Word)",
+        type=["pdf", "png", "jpg", "jpeg", "webp", "xlsx", "xls", "csv", "docx"],
+        accept_multiple_files=True
+    )
+with c_paste:
+    st.write("Или вставьте скриншот:")
+    paste_result = paste_image_button(
+        label="📋 Вставить из буфера (Ctrl+V)",
+        background_color="#FF4B4B",
+        text_color="#FFFFFF",
+        errors="ignore"
+    )
+
+# Собираем задачи для обработки (картинки и текстовые таблицы)
+image_tasks = []  # список (метка_источника, base64_png)
+text_tasks = []   # список (метка_источника, текст_таблицы)
+
+if paste_result and paste_result.image_data is not None:
+    buf = io.BytesIO()
+    paste_result.image_data.save(buf, format="PNG")
+    b64_paste = base64.b64encode(buf.getvalue()).decode("utf-8")
+    image_tasks.append(("Скриншот из буфера", b64_paste))
+    st.image(paste_result.image_data, caption="Скриншот из буфера готов к расчёту", width=350)
+
+if uploaded_files:
+    for uf in uploaded_files:
+        ext = uf.name.split(".")[-1].lower()
+        f_bytes = uf.read()
+        if ext == "pdf":
+            doc = fitz.open(stream=f_bytes, filetype="pdf")
+            tp = len(doc)
+            st.info(f"📄 PDF: **{uf.name}** ({tp} стр.)")
+            p_input = st.text_input(
+                f"Листы для {uf.name} (оставьте пустым для всех, или напр. 6-10, 21-26):",
+                value=f"21-{tp}" if tp >= 21 else f"1-{tp}",
+                key=f"pg_{uf.name}"
+            )
+            sel = parse_pages(p_input, tp) if p_input.strip() else list(range(tp))
+            for idx in sel:
+                pix = doc[idx].get_pixmap(dpi=170)
+                image_tasks.append((f"{uf.name} (стр. {idx + 1})", base64.b64encode(pix.tobytes("png")).decode("utf-8")))
+        elif ext in ["png", "jpg", "jpeg", "webp"]:
+            image_tasks.append((uf.name, base64.b64encode(f_bytes).decode("utf-8")))
+        elif ext in ["xlsx", "xls"]:
+            text_tasks.append((uf.name, read_excel_text(f_bytes, uf.name)))
+        elif ext == "csv":
+            text_tasks.append((uf.name, f"=== CSV: {uf.name} ===\n" + f_bytes.decode("utf-8", errors="ignore")))
+        elif ext == "docx":
+            text_tasks.append((uf.name, read_docx_text(f_bytes, uf.name)))
+
+total_tasks = len(image_tasks) + len(text_tasks)
+if total_tasks > 0:
+    st.success(f"Готово к обработке фрагментов/файлов: **{total_tasks}**")
+
+    if st.button("🚀 Сформировать спецификацию по ГОСТ", type="primary"):
+        if not api_key:
+            st.error("Введите API-ключ VseGPT в левой панели!")
             st.stop()
 
         url = "https://" + "api.vsegpt.ru" + "/v1/chat/completions"
         headers = {"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"}
 
         p1 = (
-            "Ты инженер ЭОМ. Извлеки позиции из РД по ГОСТ 21.110. Режим: " + mode + ". "
-            "В таблицах объединяй марку кабеля с сечением и учитывай +10%. На схемах собирай аппараты, кабели и обвязку щитов (корпус +20%, шины, клеммы, сальники, DIN-рейки). "
+            "Ты ведущий инженер-проектировщик ЭОМ. Извлеки все позиции оборудования, кабелей и материалов по ГОСТ 21.110. "
+            f"РЕЖИМ: {mode}. Если в ячейке дано только текстовое описание без артикула, извлеки все технические характеристики (номинал, полюса, кА, кривая, сечение, IP). "
+            "В таблицах объединяй марку кабеля с сечением и учитывай +10% в количестве. На однолинейных схемах собирай аппараты, кабели и обвязку щитов (корпус с запасом 20%, шины N/PE, клеммы, сальники, DIN-рейки). "
             + ("Добавь +10% запаса на кабели. " if add_res else "")
-            + 'Верни JSON: {"items": [{"cat": "modular/cable_sys/wiring/lights/cable", "sec": "Раздел", "name": "Наименование", "type": "Тип/марка", "code": "Артикул", "brand": "Бренд", "unit": "Ед.", "qty": 1.0, "note": "Прим."}]}'
+            + 'Верни СТРОГО JSON: {"items": [{"cat": "modular/cable_sys/wiring/lights/cable", "sec": "Раздел", "name": "Наименование и характеристики", "type": "Тип/серия в проекте", "code": "Артикул в проекте (если есть)", "brand": "Бренд в проекте", "unit": "Ед.", "qty": 1.0, "note": "Прим."}]}'
         )
 
         raw_items = []
         bar = st.progress(0)
         stat = st.empty()
-        batches = [selected[i:i + 2] for i in range(0, len(selected), 2)]
+        step = 0
 
-        for idx, batch in enumerate(batches):
-            stat.text(f"Этап 1/2: Чтение листов {[p + 1 for p in batch]}...")
-            imgs = pdf_to_b64(pdf_bytes, batch)
-            content = [{"type": "text", "text": f"Извлеки позиции с листов {[p for p, _ in imgs]}."}] + [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b}", "detail": "high"}} for _, b in imgs]
+        # Обработка изображений и страниц PDF пачками по 2
+        for i in range(0, len(image_tasks), 2):
+            batch = image_tasks[i:i + 2]
+            labels = [x[0] for x in batch]
+            stat.text(f"Этап 1/2: Чтение {', '.join(labels)}...")
+            content = [{"type": "text", "text": f"Извлеки позиции из: {', '.join(labels)}."}] + [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{x[1]}", "detail": "high"}} for x in batch
+            ]
             try:
                 items = call_llm(url, headers, model_choice, [{"role": "system", "content": p1}, {"role": "user", "content": content}]).get("items") or []
                 for it in items:
-                    it["pg"] = ", ".join(str(p) for p, _ in imgs)
+                    it["pg"] = ", ".join(labels)
                 raw_items.extend(items)
             except Exception as e:
-                st.warning(f"Сбой на листах {[p + 1 for p in batch]}: {e}")
-            bar.progress((idx + 1) / len(batches))
+                st.warning(f"Сбой на {', '.join(labels)}: {e}")
+            step += len(batch)
+            bar.progress(min(step / total_tasks, 1.0))
+
+        # Обработка Excel, CSV, Word
+        for lbl, txt_data in text_tasks:
+            stat.text(f"Этап 1/2: Чтение таблицы {lbl}...")
+            try:
+                items = call_llm(url, headers, model_choice, [
+                    {"role": "system", "content": p1},
+                    {"role": "user", "content": f"Извлеки позиции из документа:\n{txt_data[:25000]}"}
+                ]).get("items") or []
+                for it in items:
+                    it["pg"] = lbl
+                raw_items.extend(items)
+            except Exception as e:
+                st.warning(f"Сбой на {lbl}: {e}")
+            step += 1
+            bar.progress(min(step / total_tasks, 1.0))
 
         if not raw_items:
             st.warning("Позиции не найдены.")
@@ -106,35 +192,8 @@ if uploaded is not None:
             for it in raw_items:
                 final_rows.append([it.get("sec"), it.get("name"), it.get("type"), it.get("code"), it.get("brand"), f"{it.get('brand','')} {it.get('code','')}".strip(), it.get("unit"), it.get("qty"), it.get("note"), it.get("pg")])
         else:
-            stat.text("Этап 2/2: Переподбор артикулов под выбранных производителей...")
+            stat.text("Этап 2/2: Подбор актуальных серий и аналогов без выдуманных кодов...")
             p2 = (
-                f"Ты инженер-комплектатор. Переподбери позиции под бренды: modular->{b_mod}, cable_sys->{b_cab}, wiring->{b_wir}, lights->{b_lgt}, cable->ГОСТ. "
-                "Если бренд категории не 'Как в проекте', ЗАПРЕЩЕНО оставлять старый артикул (IEK MVA/MDV/YKM и др.)! Укажи реальную серию и артикул нового бренда (для EKF: PROxima/AVERES, mcb4763-..., elcb-..., avdt-..., ЩРН/ЩРВ). "
-                'Верни JSON: {"items": [{"idx": 0, "type": "Новая серия", "code": "Новый артикул", "brand": "Новый бренд", "note": "Аналог вместо [старый арт.]"}]}'
-            )
-            for c_start in range(0, len(raw_items), 25):
-                chunk = raw_items[c_start:c_start + 25]
-                slim = [{"idx": i, "cat": x.get("cat"), "name": x.get("name"), "type": x.get("type"), "code": x.get("code"), "brand": x.get("brand")} for i, x in enumerate(chunk)]
-                try:
-                    rep_map = {r["idx"]: r for r in (call_llm(url, headers, model_choice, [{"role": "system", "content": p2}, {"role": "user", "content": json.dumps(slim, ensure_ascii=False)}]).get("items") or []) if "idx" in r}
-                except Exception as e:
-                    st.warning(f"Ошибка переподбора: {e}")
-                    rep_map = {}
-                for i, it in enumerate(chunk):
-                    r = rep_map.get(i, {})
-                    nc = r.get("code") or it.get("code", "")
-                    nb = r.get("brand") or it.get("brand", "")
-                    if nc and nc == it.get("code") and nb != it.get("brand"):
-                        nc = f"Подбор {nb} (требует проверки)"
-                    final_rows.append([it.get("sec"), it.get("name"), r.get("type") or it.get("type"), nc, nb, f"{it.get('brand','')} {it.get('code','')}".strip(), it.get("unit"), it.get("qty"), r.get("note") or it.get("note"), it.get("pg")])
-
-        stat.text("Готово!")
-        cols = ["Раздел", "Наименование", "Тип, марка", "Новый артикул", "Производитель", "Исходно в проекте", "Ед. изм.", "Кол-во", "Примечание", "Лист"]
-        df = pd.DataFrame(final_rows, columns=cols)
-        df.insert(0, "Позиция", range(1, len(df) + 1))
-        st.success(f"Готово! Сформировано позиций: {len(df)}")
-        st.dataframe(df, use_container_width=True)
-        out = io.BytesIO()
-        with pd.ExcelWriter(out, engine="openpyxl") as w:
-            df.to_excel(w, index=False, sheet_name="Спецификация")
-        st.download_button("📥 Скачать Excel (.xlsx)", data=out.getvalue(), file_name=f"Спека_{uploaded.name}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
+                f"Ты ведущий инженер-комплектатор ЭОМ. Переподбери позиции под целевые бренды: modular->{b_mod}, cable_sys->{b_cab}, wiring->{b_wir}, lights->{b_lgt}, cable->оставить по ГОСТ (не менять бренд!). "
+                "СТРОГИЕ ПРАВИЛА ПРОТИВ ВЫДУМЫВАНИЯ АРТИКУЛОВ:\n"
+                "1. НИКОГДА не выдумывай артикулы транслитерацией и не используй устаревшие коды EKF (mcb4763-..., elcb-...).\n"
