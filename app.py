@@ -95,7 +95,7 @@ if uploaded_file is not None:
             "- На однолинейных схемах (ВРУ, ЩР, ЩО, ЩАО) собери спецификацию: автоматы, УЗО/АВДТ, ОПС, кабели, а также добавь обвязку по ПУЭ/СП 256 (корпуса щитов с запасом 20-30%, шины N/PE, клеммы, сальники, ограничители на DIN-рейку).\n"
             + ("- Добавь +10% запаса к длине всех кабелей, если запас ещё не учтён.\n" if add_cable_reserve else "- Оставляй длину кабелей строго как в проекте.\n")
             + "- Пропускай титульные листы и общие данные без ведомостей оборудования.\n"
-            "Верни СТРОГО валидный JSON-объект со списком 'items':\n"
+            "Верни СТРОГО валидный JSON-объект со списком 'items' без markdown-оберток:\n"
             '{"items": [{"section": "Раздел", "name": "Наименование по ГОСТ", "type_mark": "Тип, марка", "code": "Артикул", "manufacturer": "Завод-изготовитель", "unit": "Ед. изм.", "qty": 10.0, "note": "Примечание"}]}'
         )
 
@@ -115,10 +115,12 @@ if uploaded_file is not None:
                 response = client.chat.completions.create(
                     model=model_choice,
                     messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
-                    response_format={"type": "json_object"},
                     temperature=0.1
                 )
-                parsed = json.loads(response.choices[0].message.content)
+                raw_text = response.choices[0].message.content.strip()
+                if raw_text.startswith("```"):
+                    raw_text = raw_text.strip("`").replace("json\n", "", 1).strip()
+                parsed = json.loads(raw_text)
                 for it in parsed.get("items", []):
                     it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
                 all_items.extend(parsed.get("items", []))
