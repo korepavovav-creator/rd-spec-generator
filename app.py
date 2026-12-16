@@ -14,7 +14,7 @@ with st.sidebar:
     st.header("⚙️ Параметры расчёта")
     default_key = st.secrets.get("VSEGPT_API_KEY", "") if "VSEGPT_API_KEY" in st.secrets else ""
     api_key = st.text_input("API-ключ VseGPT", value=default_key, type="password")
-    
+
     st.subheader("1. Выбор производителей")
     brand_modular = st.selectbox("Модульная автоматика и щиты:", ["Как в проекте", "IEK", "EKF", "Chint", "TDM Electric", "КЭАЗ", "DEKraft"])
     brand_cable_sys = st.selectbox("Кабеленесущие системы:", ["Как в проекте", "IEK", "ДКС (DKC)", "Промрукав", "Остек"])
@@ -49,7 +49,7 @@ if uploaded_file is not None:
     pdf_bytes = uploaded_file.read()
     total_pages = len(fitz.open(stream=pdf_bytes, filetype="pdf"))
     st.info(f"📄 Загружен файл: **{uploaded_file.name}** | Всего страниц: **{total_pages}**")
-    
+
     col1, col2 = st.columns(2)
     with col1:
         page_range_mode = st.radio("Какие страницы обрабатывать?", ["Все страницы автоматически", "Указать номера страниц вручную"])
@@ -80,7 +80,8 @@ if uploaded_file is not None:
             st.error("Не выбрано ни одной корректной страницы.")
             st.stop()
 
-            client = OpenAI(api_key=api_key, base_url="https://api.vsegpt.ru/v1")
+        ai_client = OpenAI(api_key=api_key, base_url="https://vsegpt.ru")
+
         system_prompt = (
             "Ты — ведущий инженер-проектировщик ЭОМ и сметчик. Изучи листы рабочей документации (РД) и составь спецификацию оборудования, изделий и материалов по ГОСТ 21.110.\n"
             f"ПРАВИЛА ПОДБОРА ПРОИЗВОДИТЕЛЯ:\n"
@@ -111,7 +112,7 @@ if uploaded_file is not None:
                 user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}", "detail": "high"}})
 
             try:
-                response = client.chat.completions.create(
+                response = ai_client.chat.completions.create(
                     model=model_choice,
                     messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
                     temperature=0.1
@@ -120,9 +121,10 @@ if uploaded_file is not None:
                 if raw_text.startswith("```"):
                     raw_text = raw_text.strip("`").replace("json\n", "", 1).strip()
                 parsed = json.loads(raw_text)
-                for it in parsed.get("items", []):
+                items_list = parsed.get("items", [])
+                for it in items_list:
                     it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
-                all_items.extend(parsed.get("items", []))
+                all_items.extend(items_list)
             except Exception as e:
                 st.warning(f"Ошибка на листах {[p + 1 for p in batch]}: {e}")
             progress_bar.progress((b_idx + 1) / len(batches))
