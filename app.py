@@ -1,4 +1,4 @@
-import io, re, json, base64, requests, fitz, docx
+import io, re, json, base64, zipfile, requests, fitz, docx
 import pandas as pd
 import streamlit as st
 from streamlit_paste_button import paste_image_button
@@ -33,12 +33,14 @@ def parse_pages(s, max_p):
     return sorted(list(pages))
 
 def call_llm(url, headers, model, messages):
-    r = requests.post(url, headers=headers, json={"model": model, "messages": messages, "temperature": 0.1}, timeout=120)
+    payload = {"model": model, "messages": messages, "temperature": 0.1, "response_format": {"type": "json_object"}}
+    r = requests.post(url, headers=headers, json=payload, timeout=120)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
-    m = re.search(r'\{.*\}', r.json()["choices"][0]["message"]["content"], re.DOTALL)
+    raw = r.json()["choices"][0]["message"]["content"]
+    m = re.search(r'\{.*\}', raw, re.DOTALL)
     if not m:
-        raise ValueError("Ответ ИИ не содержит JSON")
+        raise ValueError(f"Модель вернула текст без JSON: {raw[:150]}")
     return json.loads(m.group(0))
 
 c_up, c_paste = st.columns([2, 1])
@@ -52,7 +54,7 @@ image_tasks, text_tasks = [], []
 if paste_res and paste_res.image_data is not None:
     buf = io.BytesIO()
     paste_res.image_data.save(buf, format="PNG")
-    image_tasks.append(("Скриншот из буфера", base64.b64encode(buf.getvalue()).decode("utf-8")))
+    image_tasks.append(("Скриншот из буфера", base64.b64encode(buf.getvalue()).decode("utf-8"), "png"))
     st.image(paste_res.image_data, caption="Скриншот готов", width=320)
 
 if uploaded_files:
@@ -65,19 +67,29 @@ if uploaded_files:
             p_in = st.text_input(f"Листы для {uf.name} (пусто = все):", value=f"21-{tp}" if tp >= 21 else f"1-{tp}", key=f"pg_{uf.name}")
             sel = parse_pages(p_in, tp) if p_in.strip() else list(range(tp))
             for idx in sel:
-                image_tasks.append((f"{uf.name} (стр.{idx+1})", base64.b64encode(doc[idx].get_pixmap(dpi=170).tobytes("png")).decode("utf-8")))
+                image_tasks.append((f"{uf.name} (стр.{idx+1})", base64.b64encode(doc[idx].get_pixmap(dpi=170).tobytes("png")).decode("utf-8"), "png"))
         elif ext in ["png", "jpg", "jpeg", "webp"]:
-            image_tasks.append((uf.name, base64.b64encode(fb).decode("utf-8")))
+            mime_ext = "jpeg" if ext == "jpg" else ext
+            image_tasks.append((uf.name, base64.b64encode(fb).decode("utf-8"), mime_ext))
         elif ext in ["xlsx", "xls"]:
             xls = pd.ExcelFile(io.BytesIO(fb))
             txt = "\n".join(xls.parse(s).dropna(how="all").to_csv(index=False) for s in xls.sheet_names)
-            text_tasks.append((uf.name, txt))
+            if txt.strip():
+                text_tasks.append((uf.name, txt))
         elif ext == "csv":
             text_tasks.append((uf.name, fb.decode("utf-8", errors="ignore")))
         elif ext == "docx":
             d = docx.Document(io.BytesIO(fb))
             txt = "\n".join([p.text for p in d.paragraphs if p.text.strip()] + [" | ".join(c.text.strip() for c in r.cells) for t in d.tables for r in t.rows])
-            text_tasks.append((uf.name, txt))
+            if txt.strip():
+                text_tasks.append((uf.name, txt))
+            # Достаём все встроенные в Word картинки/скриншоты
+            with zipfile.ZipFile(io.BytesIO(fb)) as z:
+                media = [f for f in z.namelist() if f.startswith("word/media/") and f.split(".")[-1].lower() in ["png", "jpg", "jpeg", "webp"]]
+                for idx_m, m_file in enumerate(media, 1):
+                    m_ext = m_file.split(".")[-1].lower()
+                    m_ext = "jpeg" if m_ext == "jpg" else m_ext
+                    image_tasks.append((f"{uf.name} (рис.{idx_m})", base64.b64encode(z.read(m_file)).decode("utf-8"), m_ext))
 
 total_tasks = len(image_tasks) + len(text_tasks)
 if total_tasks > 0 and st.button("🚀 Сформировать спецификацию по ГОСТ", type="primary"):
@@ -93,7 +105,7 @@ if total_tasks > 0 and st.button("🚀 Сформировать специфик
         batch = image_tasks[i:i+2]
         lbls = [x[0] for x in batch]
         stat.text(f"Этап 1/2: Чтение {', '.join(lbls)}...")
-        content = [{"type": "text", "text": f"Извлеки позиции из: {', '.join(lbls)}."}] + [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{x[1]}", "detail": "high"}} for x in batch]
+        content = [{"type": "text", "text": f"Извлеки позиции из: {', '.join(lbls)}."}] + [{"type": "image_url", "image_url": {"url": f"data:image/{x[2]};base64,{x[1]}", "detail": "high"}} for x in batch]
         try:
             items = call_llm(url, headers, model_choice, [{"role": "system", "content": p1}, {"role": "user", "content": content}]).get("items") or []
             for it in items: it["pg"] = ", ".join(lbls)
@@ -139,11 +151,3 @@ if total_tasks > 0 and st.button("🚀 Сформировать специфик
                 final_rows.append([it.get("sec"), it.get("name"), r.get("type") or it.get("type"), r.get("code") or it.get("code"), r.get("brand") or it.get("brand"), f"{it.get('brand','')} {it.get('code','')}".strip(), it.get("unit"), it.get("qty"), r.get("note") or it.get("note"), it.get("pg")])
 
     stat.text("Готово!")
-    df = pd.DataFrame(final_rows, columns=["Раздел", "Наименование", "Тип, марка (актуальная серия)", "Артикул / Статус", "Производитель", "Исходно в проекте", "Ед. изм.", "Кол-во", "Примечание", "Источник"])
-    df.insert(0, "Позиция", range(1, len(df) + 1))
-    st.success(f"Готово! Позиций: {len(df)}")
-    st.dataframe(df, use_container_width=True)
-    out = io.BytesIO()
-    with pd.ExcelWriter(out, engine="openpyxl") as w:
-        df.to_excel(w, index=False, sheet_name="Спецификация")
-    st.download_button("📥 Скачать Excel (.xlsx)", data=out.getvalue(), file_name="Спецификация_ГОСТ.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
