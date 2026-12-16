@@ -19,7 +19,7 @@ with st.sidebar:
     st.subheader("2. Режим работы")
     mode = st.radio("Режим:", ["Авто (таблицы + схемы)", "Только таблицы спецификаций", "Однолинейные схемы + обвязка ПУЭ/СП"])
     add_res = st.checkbox("Добавить +10% запаса на кабель", value=False)
-    model_choice = st.selectbox("Модель ИИ:", ["google/gemini-2.5-pro", "openai/gpt-4o", "openai/gpt-4o-mini"], index=0)
+    model_choice = st.selectbox("Модель ИИ:", ["openai/gpt-4o", "anthropic/claude-3.7-sonnet", "qwen/qwen2.5-vl-72b-instruct", "openai/gpt-4o-mini"], index=0)
 
 def parse_pages(s, max_p):
     pages = set()
@@ -35,8 +35,8 @@ def parse_pages(s, max_p):
 
 def to_png_b64(raw_bytes):
     img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-    if max(img.size) > 2200:
-        img.thumbnail((2200, 2200))
+    if max(img.size) > 2000:
+        img.thumbnail((2000, 2000))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("utf-8"), img
@@ -111,16 +111,9 @@ if total_tasks > 0 and st.button("🚀 Сформировать специфик
         st.stop()
     url = "https://" + "api.vsegpt.ru" + "/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"}
-    p1 = (
-        "Ты инженер-проектировщик ЭОМ. Составь полную спецификацию по ГОСТ 21.110, ПУЭ и СП 256. "
-        f"РЕЖИМ: {mode}. Если на картинке однолинейная схема: 1) Считай все вводные и отходящие аппараты (QF, QS, УЗО, АВДТ, ОПС, счетчик, ТТ) с полюсами, током (А), кривой и кА. "
-        "2) Считай марку, сечение и длину кабелей и просуммируй одинаковые. 3) По ПУЭ/СП 256 добавь обвязку щита: корпус щита с запасом модулей 20-30%, шины N и PE, клеммы, сальники, DIN-рейки. "
-        "Если таблица — извлеки все позиции (объединив марку кабеля с сечением и +10%). "
-        + ("Добавь +10% запаса на кабели. " if add_res else "")
-        + 'Верни СТРОГО JSON без лишнего текста: {"items": [{"cat": "modular/cable_sys/wiring/lights/cable", "sec": "Щит/Раздел", "name": "Наименование по ГОСТ", "type": "Тип/характеристики", "code": "Артикул", "brand": "Бренд", "unit": "шт/м", "qty": 1.0, "note": "Прим."}]}'
-    )
-
+    p1 = f"Ты инженер-проектировщик ЭОМ. Составь спецификацию по ГОСТ 21.110, ПУЭ и СП 256. Режим: {mode}. Если на картинке однолинейная схема: 1) Считай все вводные и отходящие аппараты (QF, QS, УЗО, АВДТ, ОПС, счетчик, ТТ) с полюсами, током (А), кривой и кА. 2) Считай марку, сечение и длину кабелей и просуммируй одинаковые. 3) По ПУЭ/СП 256 добавь обвязку щита: корпус с запасом модулей 20-30%, шины N и PE, клеммы, сальники, DIN-рейки. Если таблица — извлеки все позиции (объединив марку кабеля с сечением и +10%). " + ("Добавь +10% запаса на кабели. " if add_res else "") + 'Верни СТРОГО JSON: {"items": [{"cat": "modular/cable_sys/wiring/lights/cable", "sec": "Щит/Раздел", "name": "Наименование по ГОСТ", "type": "Тип/характеристики", "code": "Артикул", "brand": "Бренд", "unit": "шт/м", "qty": 1.0, "note": "Прим."}]}'
     raw_items, bar, stat, step = [], st.progress(0), st.empty(), 0
+
     for lbl, b64 in image_tasks:
         stat.text(f"Этап 1/2: Разбор {lbl}...")
         content = [{"type": "text", "text": f"Разбери по ГОСТ 21.110 и ПУЭ: {lbl}."}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"}}]
