@@ -17,9 +17,10 @@ with st.sidebar:
     api_key = st.text_input("API-ключ VseGPT", value=default_key, type="password")
 
     st.subheader("1. Выбор производителей")
-    brand_modular = st.selectbox("Модульная автоматика и щиты:", ["Как в проекте", "IEK", "EKF", "Chint", "TDM Electric", "КЭАЗ", "DEKraft"])
-    brand_cable_sys = st.selectbox("Кабеленесущие системы:", ["Как в проекте", "IEK", "ДКС (DKC)", "Промрукав", "Остек"])
-    brand_wiring = st.selectbox("Электроустановочные изделия:", ["Как в проекте", "IEK", "EKF", "Systeme Electric", "Legrand"])
+    brand_modular = st.selectbox("Модульная автоматика, силовые аппараты и щиты:", ["Как в проекте", "EKF", "IEK", "Chint", "TDM Electric", "КЭАЗ", "DEKraft"])
+    brand_cable_sys = st.selectbox("Кабеленесущие системы (лотки, гофра, кабель-каналы):", ["Как в проекте", "EKF", "IEK", "ДКС (DKC)", "Промрукав", "Остек"])
+    brand_wiring = st.selectbox("Электроустановочные изделия и коробки:", ["Как в проекте", "EKF", "IEK", "Systeme Electric", "Legrand"])
+    brand_lights = st.selectbox("Светотехника (светильники, табло):", ["Как в проекте", "IEK", "EKF", "Световые Технологии", "Varton", "Jazzway"])
 
     st.subheader("2. Режим работы ИИ")
     mode = st.radio("Что анализируем в PDF:", [
@@ -30,7 +31,7 @@ with st.sidebar:
     add_cable_reserve = st.checkbox("Добавлять +10% запаса на кабель (если не указано в РД)", value=False)
     model_choice = st.selectbox(
         "Модель ИИ:",
-        ["openai/gpt-4o", "google/gemini-2.5-pro", "google/gemini-2.0-flash-001"],
+        ["google/gemini-2.0-flash-001", "openai/gpt-4o", "google/gemini-2.5-pro"],
         index=0
     )
 
@@ -94,21 +95,31 @@ if uploaded_file is not None:
             "Content-Type": "application/json"
         }
 
+        brand_rules = []
+        if brand_modular != "Как в проекте":
+            brand_rules.append(f"- ДЛЯ ВСЕЙ МОДУЛЬНОЙ АВТОМАТИКИ, РУБИЛЬНИКОВ, КОНТАКТОРОВ, УЗО, АВДТ, ОПС, ШИН И ЩИТОВ: ЗАПРЕЩЕНО оставлять исходный бренд (IEK и др.)! Обязательно переподбери полный функциональный аналог бренда **{brand_modular}**, впиши **{brand_modular}** в поле 'manufacturer', а в 'type_mark' и 'code' укажи серию и реальный заводской артикул **{brand_modular}** (например, для EKF: серии PROxima / AVERES, артикулы вида mcb4763-..., elcb-..., avdt-..., щиты ЩРН/ЩРВ PROxima).")
+        if brand_cable_sys != "Как в проекте":
+            brand_rules.append(f"- ДЛЯ ВСЕХ КАБЕЛЕНЕСУЩИХ СИСТЕМ (лотки, крышки, консоли, гофротрубы, гладкие трубы, кабель-каналы, клипсы, скобы, коробки): ЗАПРЕЩЕНО оставлять исходный бренд! Переподбери аналог бренда **{brand_cable_sys}**, впиши **{brand_cable_sys}** в 'manufacturer' и укажи реальный артикул **{brand_cable_sys}**.")
+        if brand_wiring != "Как в проекте":
+            brand_rules.append(f"- ДЛЯ ЭЛЕКТРОУСТАНОВОЧНЫХ ИЗДЕЛИЙ (розетки, выключатели, распаячные коробки): ЗАПРЕЩЕНО оставлять исходный бренд! Переподбери аналог бренда **{brand_wiring}**, впиши **{brand_wiring}** в 'manufacturer' и укажи реальный артикул **{brand_wiring}**.")
+        if brand_lights != "Как в проекте":
+            brand_rules.append(f"- ДЛЯ СВЕТИЛЬНИКОВ И АВАРИЙНЫХ ТАБЛО: ЗАПРЕЩЕНО оставлять исходный бренд! Переподбери аналог бренда **{brand_lights}**, впиши **{brand_lights}** в 'manufacturer' и укажи реальный артикул **{brand_lights}**.")
+
+        brand_block = "\n".join(brand_rules) if brand_rules else "- Оставляй производителей и артикулы как в проекте (если артикул в проекте не указан, подбери по IEK)."
+
         system_prompt = (
-            "Ты — ведущий инженер-проектировщик ЭОМ и сметчик. Изучи листы рабочей документации (РД) и составь спецификацию оборудования, изделий и материалов по ГОСТ 21.110.\n"
-            f"ПРАВИЛА ПОДБОРА ПРОИЗВОДИТЕЛЯ:\n"
-            f"1. Модульная автоматика и щиты: {brand_modular}.\n"
-            f"2. Кабеленесущие системы: {brand_cable_sys}.\n"
-            f"3. Электроустановочные изделия: {brand_wiring}.\n"
-            "Если выбран конкретный производитель (не 'Как в проекте'), ОБЯЗАТЕЛЬНО замени позиции соответствующей категории на точные аналоги выбранного бренда и укажи реальный заводской артикул в поле 'code'. Если в проекте дано только текстовое описание без артикула, подбери точный артикул выбранного бренда (если 'Как в проекте' — подбери по IEK).\n"
-            f"ПРАВИЛА ЧТЕНИЯ СХЕМ И ТАБЛИЦ:\n"
+            "Ты — ведущий инженер-проектировщик ЭОМ и специалист по комплектации. Твоя задача — извлечь позиции из РД и выполнить ПЕРЕПОДБОР ОБОРУДОВАНИЯ на выбранных пользователем производителей по ГОСТ 21.110.\n\n"
+            "КРИТИЧЕСКИ ВАЖНОЕ ПРАВИЛО ЗАМЕНЫ ПРОИЗВОДИТЕЛЯ (ВЫПОЛНЯТЬ В ПЕРВУЮ ОЧЕРЕДЬ):\n"
+            f"{brand_block}\n"
+            "В колонке 'note' для каждой заменённой позиции напиши: 'Аналог вместо [исходный артикул/бренд из проекта]'. Кабельную продукцию (ВВГнг и др.) оставляй по ГОСТ без привязки к бренду модульки.\n\n"
+            "ПРАВИЛА ЧТЕНИЯ СХЕМ И ТАБЛИЦ:\n"
             f"- Режим работы: {mode}.\n"
-            "- В готовых таблицах спецификаций объединяй общую марку кабеля с сечением и учитывай '+10%' в количестве.\n"
-            "- На однолинейных схемах (ВРУ, ЩР, ЩО, ЩАО) собери спецификацию: автоматы, УЗО/АВДТ, ОПС, кабели, а также добавь обвязку по ПУЭ/СП 256 (корпуса щитов с запасом 20-30%, шины N/PE, клеммы, сальники, ограничители на DIN-рейку).\n"
+            "- В готовых таблицах спецификаций объединяй общую марку кабеля (например, ВВГнг(А)-LSLTx-0,66) с его сечением (например, 3х1,5) и учитывай '+10%' в количестве.\n"
+            "- На однолинейных схемах (ВРУ, ЩР, ЩО, ЩАО) собери полную спецификацию: вводные и отходящие аппараты, УЗО/АВДТ, ОПС, кабели, а также добавь обвязку по ПУЭ/СП 256 (корпуса щитов с запасом модулей 20-30%, шины N/PE, клеммы, сальники, ограничители на DIN-рейку).\n"
             + ("- Добавь +10% запаса к длине всех кабелей, если запас ещё не учтён.\n" if add_cable_reserve else "- Оставляй длину кабелей строго как в проекте.\n")
-            + "- Пропускай титульные листы и общие данные без ведомостей оборудования.\n"
+            + "- Пропускай титульные листы и общие данные без ведомостей оборудования.\n\n"
             "Верни СТРОГО валидный JSON-объект со списком 'items' без пояснений:\n"
-            '{"items": [{"section": "Раздел", "name": "Наименование по ГОСТ", "type_mark": "Тип, марка", "code": "Артикул", "manufacturer": "Завод-изготовитель", "unit": "Ед. изм.", "qty": 10.0, "note": "Примечание"}]}'
+            '{"items": [{"section": "Раздел", "name": "Наименование по ГОСТ", "type_mark": "Тип, марка выбранного бренда", "code": "Точный артикул выбранного бренда", "manufacturer": "Выбранный завод-изготовитель", "unit": "Ед. изм.", "qty": 10.0, "note": "Примечание"}]}'
         )
 
         all_items = []
@@ -117,9 +128,18 @@ if uploaded_file is not None:
         batches = [selected_indices[i:i + 2] for i in range(0, len(selected_indices), 2)]
 
         for b_idx, batch in enumerate(batches):
-            status_text.text(f"🔍 Анализирую листы {[p + 1 for p in batch]} из {total_pages}...")
+            status_text.text(f"🔍 Анализирую и переподбираю листы {[p + 1 for p in batch]} из {total_pages}...")
             imgs, _ = pdf_pages_to_base64(pdf_bytes, batch, dpi=170)
-            user_content = [{"type": "text", "text": f"Проанализируй листы {[p for p, _ in imgs]} и верни JSON со спецификацией."}]
+            user_content = [
+                {
+                    "type": "text",
+                    "text": (
+                        f"Проанализируй листы {[p for p, _ in imgs]}. "
+                        f"ОБЯЗАТЕЛЬНО примени правила замены брендов: Модулька/щиты = {brand_modular}, Кабеленесущие = {brand_cable_sys}, ЭУИ = {brand_wiring}, Свет = {brand_lights}. "
+                        "Не копируй старые артикулы IEK, если выбран другой бренд!"
+                    )
+                }
+            ]
             for _, b64_img in imgs:
                 user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}", "detail": "high"}})
 
@@ -136,8 +156,6 @@ if uploaded_file is not None:
                 resp = requests.post(api_url, headers=headers, json=payload, timeout=120)
                 if resp.status_code != 200:
                     st.warning(f"Ошибка сервера ({resp.status_code}) на листах {[p + 1 for p in batch]}: {resp.text[:300]}")
-                elif not resp.text.strip():
-                    st.warning(f"Пустой ответ от сервера на листах {[p + 1 for p in batch]}.")
                 else:
                     data = resp.json()
                     if "error" in data:
@@ -146,46 +164,3 @@ if uploaded_file is not None:
                         raw_text = data["choices"][0]["message"]["content"]
                         parsed = extract_json_safely(raw_text)
                         items_list = parsed.get("items") or []
-                        for it in items_list:
-                            it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
-                        all_items.extend(items_list)
-            except Exception as e:
-                st.warning(f"Сбой на листах {[p + 1 for p in batch]}: {e}")
-
-            progress_bar.progress((b_idx + 1) / len(batches))
-
-        status_text.text("✅ Анализ завершён!")
-        if not all_items:
-            st.warning("На выбранных страницах не найдено спецификаций или схем.")
-        else:
-            df = pd.DataFrame(all_items)
-            df.insert(0, "Позиция", range(1, len(df) + 1))
-            df_gost = df.rename(columns={
-                "section": "Раздел / Щит",
-                "name": "Наименование и техническая характеристика",
-                "type_mark": "Тип, марка, обозначение документа",
-                "code": "Код оборудования, изделия, материала",
-                "manufacturer": "Завод-изготовитель",
-                "unit": "Единица измерения",
-                "qty": "Количество",
-                "note": "Примечание",
-                "source_pages": "Лист PDF"
-            })
-            st.success(f"Готово! Сформировано позиций: **{len(df_gost)}**")
-            st.dataframe(df_gost, use_container_width=True)
-
-            output = io.BytesIO()
-            with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                df_gost.to_excel(writer, index=False, sheet_name="Спецификация ГОСТ")
-                ws = writer.sheets["Спецификация ГОСТ"]
-                for col in ws.columns:
-                    max_len = max((len(str(cell.value or "")) for cell in col), default=10)
-                    ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 55)
-
-            st.download_button(
-                label="📥 Скачать готовую спецификацию в Excel (.xlsx)",
-                data=output.getvalue(),
-                file_name=f"Спецификация_ГОСТ_{uploaded_file.name.replace('.pdf', '')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary"
-            )
