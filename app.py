@@ -1,4 +1,5 @@
 import io
+import re
 import json
 import base64
 import requests
@@ -42,6 +43,13 @@ def pdf_pages_to_base64(pdf_bytes, page_indices, dpi=170):
             b64 = base64.b64encode(pix.tobytes("png")).decode("utf-8")
             images.append((idx + 1, b64))
     return images, len(doc)
+
+def extract_json_safely(raw_text):
+    text = raw_text.strip()
+    match = re.search(r'\{.*\}', text, re.DOTALL)
+    if match:
+        return json.loads(match.group(0))
+    raise ValueError(f"Модель вернула не JSON: {text[:250]}")
 
 uploaded_file = st.file_uploader("Перетащите PDF-файл рабочей документации сюда", type=["pdf"])
 
@@ -99,7 +107,7 @@ if uploaded_file is not None:
             "- На однолинейных схемах (ВРУ, ЩР, ЩО, ЩАО) собери спецификацию: автоматы, УЗО/АВДТ, ОПС, кабели, а также добавь обвязку по ПУЭ/СП 256 (корпуса щитов с запасом 20-30%, шины N/PE, клеммы, сальники, ограничители на DIN-рейку).\n"
             + ("- Добавь +10% запаса к длине всех кабелей, если запас ещё не учтён.\n" if add_cable_reserve else "- Оставляй длину кабелей строго как в проекте.\n")
             + "- Пропускай титульные листы и общие данные без ведомостей оборудования.\n"
-            "Верни СТРОГО валидный JSON-объект со списком 'items' без markdown-оберток:\n"
+            "Верни СТРОГО валидный JSON-объект со списком 'items' без пояснений:\n"
             '{"items": [{"section": "Раздел", "name": "Наименование по ГОСТ", "type_mark": "Тип, марка", "code": "Артикул", "manufacturer": "Завод-изготовитель", "unit": "Ед. изм.", "qty": 10.0, "note": "Примечание"}]}'
         )
 
@@ -128,16 +136,10 @@ if uploaded_file is not None:
                 resp = requests.post(api_url, headers=headers, json=payload, timeout=120)
                 if resp.status_code != 200:
                     st.warning(f"Ошибка сервера ({resp.status_code}) на листах {[p + 1 for p in batch]}: {resp.text[:300]}")
-                elif not resp.text.strip():
-                    st.warning(f"Сервер вернул пустой ответ на листах {[p + 1 for p in batch]}.")
                 else:
                     data = resp.json()
-                    raw_text = data["choices"][0]["message"]["content"].strip()
-                    if raw_text.startswith("```"):
-                        raw_text = raw_text.strip("`")
-                        if raw_text.startswith("json"):
-                            raw_text = raw_text[4:].strip()
-                    parsed = json.loads(raw_text)
+                    raw_text = data["choices"][0]["message"]["content"]
+                    parsed = extract_json_safely(raw_text)
                     items_list = parsed.get("items") or []
                     for it in items_list:
                         it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
@@ -173,7 +175,7 @@ if uploaded_file is not None:
                 ws = writer.sheets["Спецификация ГОСТ"]
                 for col in ws.columns:
                     max_len = max((len(str(cell.value or "")) for cell in col), default=10)
-                    ws.column_dimensions[col.column_letter].width = min(max_len + 4, 55)
+                    ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 55)
 
             st.download_button(
                 label="📥 Скачать готовую спецификацию в Excel (.xlsx)",
