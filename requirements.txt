@@ -1,5 +1,7 @@
 streamlit
-openai
+requests
 pymupdf
 pandas
 openpyxl
+python-docx
+streamlit-paste-button
