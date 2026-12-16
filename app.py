@@ -7,6 +7,21 @@ from streamlit_paste_button import paste_image_button
 st.set_page_config(page_title="Генератор спецификаций РД", page_icon="⚡", layout="wide")
 st.title("⚡ ИИ-Генератор спецификаций из РД по ГОСТ 21.110")
 
+@st.cache_data(ttl=600)
+def get_vsegpt_models(key):
+    fallback = ["openai/gpt-4o", "anthropic/claude-3.7-sonnet", "google/gemini-2.5-flash", "qwen/qwen-vl-max"]
+    if not key:
+        return fallback
+    try:
+        r = requests.get("https://" + "api.vsegpt.ru" + "/v1/models", headers={"Authorization": f"Bearer {key.strip()}"}, timeout=10)
+        if r.status_code == 200:
+            ids = [m["id"] for m in r.json().get("data", []) if "id" in m]
+            vis = [i for i in ids if any(k in i.lower() for k in ["vl", "vision", "gpt-4o", "claude-3", "gemini", "pixtral"])]
+            return vis if vis else (ids if ids else fallback)
+    except Exception:
+        pass
+    return fallback
+
 with st.sidebar:
     st.header("⚙️ Настройки")
     default_key = st.secrets.get("VSEGPT_API_KEY", "") if "VSEGPT_API_KEY" in st.secrets else ""
@@ -19,13 +34,8 @@ with st.sidebar:
     st.subheader("2. Режим работы")
     mode = st.radio("Режим:", ["Авто (таблицы + схемы)", "Только таблицы спецификаций", "Однолинейные схемы + обвязка ПУЭ/СП"])
     add_res = st.checkbox("Добавить +10% запаса на кабель", value=False)
-    model_choice = st.selectbox("Модель ИИ (зрение):", [
-        "qwen/qwen-2.5-vl-72b-instruct",
-        "qwen/qwen-2.5-vl-7b-instruct",
-        "meta-llama/llama-3.2-90b-vision-instruct",
-        "openai/gpt-4o",
-        "anthropic/claude-3.7-sonnet"
-    ], index=0)
+    avail_models = get_vsegpt_models(api_key)
+    model_choice = st.selectbox("Модель ИИ (актуальные VseGPT):", avail_models, index=0)
 
 def parse_pages(s, max_p):
     pages = set()
@@ -48,8 +58,7 @@ def to_png_b64(raw_bytes):
     return base64.b64encode(buf.getvalue()).decode("utf-8"), img
 
 def call_llm(url, headers, model, messages):
-    payload = {"model": model, "messages": messages, "temperature": 0.1}
-    r = requests.post(url, headers=headers, json=payload, timeout=240)
+    r = requests.post(url, headers=headers, json={"model": model, "messages": messages, "temperature": 0.1}, timeout=240)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}: {r.text[:250]}")
     data = r.json()
@@ -157,11 +166,3 @@ if total_tasks > 0 and st.button("🚀 Сформировать специфик
         p2 = f"Ты инженер-комплектатор. Переподбери под бренды: modular->{b_mod}, cable_sys->{b_cab}, wiring->{b_wir}, lights->{b_lgt}, cable->ГОСТ. ЗАПРЕЩЕНО выдумывать коды и брать старые серии EKF (mcb4763, elcb). Для EKF бери актуальные серии: ВА 47-63N PROxima (M63...), ВА 47-100 PROxima, ВД-100N PROxima (E104...), ВА88, ЩРН/ЩРВ PROxima. Если точный код неизвестен на 100%, пиши в code: 'Подбор по каталогу [Бренд] ([Серия])'. Если бренд не выпускает товар, ставь 'По ГОСТ / РФ'. " + 'Верни JSON: {"items": [{"idx": 0, "type": "Серия/марка", "code": "Артикул или статус", "brand": "Бренд", "note": "Аналог вместо [исходный арт.]"}]}'
         for c_start in range(0, len(raw_items), 25):
             chunk = raw_items[c_start:c_start+25]
-            slim = [{"idx": i, "cat": x.get("cat"), "name": x.get("name"), "type": x.get("type"), "code": x.get("code"), "brand": x.get("brand")} for i, x in enumerate(chunk)]
-            try:
-                rep_map = {r["idx"]: r for r in (call_llm(url, headers, model_choice, [{"role": "system", "content": p2}, {"role": "user", "content": json.dumps(slim, ensure_ascii=False)}]).get("items") or []) if "idx" in r}
-            except Exception as e:
-                st.error(f"Ошибка переподбора: {e}")
-                rep_map = {}
-            for i, it in enumerate(chunk):
-                r = rep_map.get(i, {})
