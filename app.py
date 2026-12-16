@@ -80,7 +80,7 @@ if uploaded_file is not None:
             st.error("Не выбрано ни одной корректной страницы.")
             st.stop()
 
-        client = OpenAI(api_key=api_key, base_url="https://vsegpt.ru")
+                client = OpenAI(api_key=api_key, base_url="https://api.vsegpt.ru/v1")
 
         system_prompt = (
             "Ты — ведущий инженер-проектировщик ЭОМ и сметчик. Изучи листы рабочей документации (РД) и составь спецификацию оборудования, изделий и материалов по ГОСТ 21.110.\n"
