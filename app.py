@@ -89,7 +89,7 @@ if uploaded_file is not None:
             st.error("Не выбрано ни одной корректной страницы.")
             st.stop()
 
-        api_url = "https://" + "api.vsegpt.ru" + "/v1/chat/completions"
+        api_url = "https://vsegpt.ru" + "/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {api_key.strip()}",
             "Content-Type": "application/json"
@@ -164,3 +164,4 @@ if uploaded_file is not None:
                         raw_text = data["choices"][0]["message"]["content"]
                         parsed = extract_json_safely(raw_text)
                         items_list = parsed.get("items") or []
+                        for it in items_list:
