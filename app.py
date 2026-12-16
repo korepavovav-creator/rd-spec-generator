@@ -1,10 +1,10 @@
 import io
 import json
 import base64
+import requests
 import fitz
 import pandas as pd
 import streamlit as st
-from openai import OpenAI
 
 st.set_page_config(page_title="ИИ-Генератор спецификаций РД (ГОСТ)", page_icon="⚡", layout="wide")
 st.title("⚡ ИИ-Генератор спецификаций из РД по ГОСТ 21.110")
@@ -54,7 +54,7 @@ if uploaded_file is not None:
     with col1:
         page_range_mode = st.radio("Какие страницы обрабатывать?", ["Все страницы автоматически", "Указать номера страниц вручную"])
     with col2:
-        pages_str = st.text_input("Номера страниц (например: 4-10, 21-26)", value=f"1-{min(total_pages, 10)}") if page_range_mode == "Указать номера страниц вручную" else f"1-{total_pages}"
+        pages_str = st.text_input("Номера страниц (например: 6-10, 21-26)", value=f"21-{total_pages}" if total_pages >= 21 else f"1-{total_pages}") if page_range_mode == "Указать номера страниц вручную" else f"1-{total_pages}"
 
     def parse_page_ranges(s, max_p):
         pages = set()
@@ -80,7 +80,11 @@ if uploaded_file is not None:
             st.error("Не выбрано ни одной корректной страницы.")
             st.stop()
 
-        ai_client = OpenAI(api_key=api_key, base_url="https://vsegpt.ru")
+        api_url = "https://vsegpt.ru"
+        headers = {
+            "Authorization": f"Bearer {api_key.strip()}",
+            "Content-Type": "application/json"
+        }
 
         system_prompt = (
             "Ты — ведущий инженер-проектировщик ЭОМ и сметчик. Изучи листы рабочей документации (РД) и составь спецификацию оборудования, изделий и материалов по ГОСТ 21.110.\n"
@@ -111,22 +115,34 @@ if uploaded_file is not None:
             for _, b64_img in imgs:
                 user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}", "detail": "high"}})
 
+            payload = {
+                "model": model_choice,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content}
+                ],
+                "temperature": 0.1
+            }
+
             try:
-                response = ai_client.chat.completions.create(
-                    model=model_choice,
-                    messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
-                    temperature=0.1
-                )
-                raw_text = response.choices[0].message.content.strip()
-                if raw_text.startswith("```"):
-                    raw_text = raw_text.strip("`").replace("json\n", "", 1).strip()
-                parsed = json.loads(raw_text)
-                items_list = parsed.get("items", [])
-                for it in items_list:
-                    it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
-                all_items.extend(items_list)
+                resp = requests.post(api_url, headers=headers, json=payload, timeout=120)
+                if resp.status_code != 200:
+                    st.warning(f"Ошибка сервера ({resp.status_code}) на листах {[p + 1 for p in batch]}: {resp.text[:250]}")
+                else:
+                    data = resp.json()
+                    raw_text = data["choices"][0]["message"]["content"].strip()
+                    if raw_text.startswith("```"):
+                        raw_text = raw_text.strip("`")
+                        if raw_text.startswith("json"):
+                            raw_text = raw_text[4:].strip()
+                    parsed = json.loads(raw_text)
+                    items_list = parsed.get("items") or []
+                    for it in items_list:
+                        it["source_pages"] = ", ".join(str(p) for p, _ in imgs)
+                    all_items.extend(items_list)
             except Exception as e:
                 st.warning(f"Ошибка на листах {[p + 1 for p in batch]}: {e}")
+
             progress_bar.progress((b_idx + 1) / len(batches))
 
         status_text.text("✅ Анализ завершён!")
