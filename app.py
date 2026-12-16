@@ -19,7 +19,13 @@ with st.sidebar:
     st.subheader("2. Режим работы")
     mode = st.radio("Режим:", ["Авто (таблицы + схемы)", "Только таблицы спецификаций", "Однолинейные схемы + обвязка ПУЭ/СП"])
     add_res = st.checkbox("Добавить +10% запаса на кабель", value=False)
-    model_choice = st.selectbox("Модель ИИ:", ["openai/gpt-4o", "anthropic/claude-3.7-sonnet", "qwen/qwen2.5-vl-72b-instruct", "openai/gpt-4o-mini"], index=0)
+    model_choice = st.selectbox("Модель ИИ (зрение):", [
+        "qwen/qwen-2.5-vl-72b-instruct",
+        "qwen/qwen-2.5-vl-7b-instruct",
+        "meta-llama/llama-3.2-90b-vision-instruct",
+        "openai/gpt-4o",
+        "anthropic/claude-3.7-sonnet"
+    ], index=0)
 
 def parse_pages(s, max_p):
     pages = set()
